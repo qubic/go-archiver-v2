@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: '1.26.10'
+  GO_VERSION: '1.26.12'
   GOVULNCHECK_VERSION: 'v1.9.0'
 
 jobs:
@@ -32,6 +32,8 @@ jobs:
         run: |
           go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
           govulncheck ./...
+          # the Docker image is built without cgo, which compiles in other dependencies
+          CGO_ENABLED=0 govulncheck ./...
 
   ci-ok:
     if: always()
