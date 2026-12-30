@@ -249,6 +249,43 @@ func TestProcessor_processOneByOne_epochChange(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// During an epoch change some nodes still report the old epoch. With only one open epoch the
+// old database is already closed then. The answer must be skipped without a crash.
+func TestProcessor_processOneByOne_staleNodeAfterEpochChange(t *testing.T) {
+	client := &TestClient{epoch: 42, tick: 101, InitialTick: 100}
+	pool := &TrackingPool{client: client}
+	dataPool, err := db.NewDatabasePool(t.TempDir(), 1)
+	require.NoError(t, err)
+	defer dataPool.Close()
+	proc := NewProcessor(pool, dataPool, TestValidator{}, Config{ProcessTickTimeout: time.Second}, dummyMetrics)
+	require.NoError(t, proc.processOneByOne())
+
+	// epoch change
+	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
+	require.NoError(t, proc.processOneByOne())
+	require.Equal(t, uint32(1000), lastProcessedTick(t, dataPool, 43))
+
+	// a node that has not switched yet
+	client.epoch, client.tick, client.InitialTick = 42, 101, 100
+	closedBefore := pool.closeCalled
+	require.ErrorIs(t, proc.processOneByOne(), db.ErrEpochTooOld)
+	require.Equal(t, closedBefore+1, pool.closeCalled, "connection to the stale node must be closed")
+
+	// processing continues with the next up to date node
+	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
+	require.NoError(t, proc.processOneByOne())
+	require.Equal(t, uint32(1001), lastProcessedTick(t, dataPool, 43))
+}
+
+func lastProcessedTick(t *testing.T, dataPool *db.DatabasePool, epoch uint16) uint32 {
+	t.Helper()
+	store, err := dataPool.GetDbForEpoch(epoch)
+	require.NoError(t, err)
+	tick, err := store.GetLastProcessedTick(t.Context())
+	require.NoError(t, err)
+	return tick.TickNumber
+}
+
 func TestProcessor_processOneByOne_clientClosedWhenNextTickInFuture(t *testing.T) {
 	// InitialTick > tick forces nextTick=100 > tick=99 on the first call.
 	client := &TestClient{
