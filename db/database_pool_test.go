@@ -193,3 +193,19 @@ func TestDatabasePool_GetOrCreateDbForEpoch_GivenFreeSlotAndOlderEpoch_ThenOpen(
 	require.ErrorIs(t, err, ErrNotFound)
 	require.Equal(t, []uint16{42, 43}, dbPool.GetAvailableEpochsAscending())
 }
+
+func TestDatabasePool_GetOrCreateDbForEpoch_GivenPoolFullAndEpochInBetween_ThenCloseOldest(t *testing.T) {
+	dbPool, err := NewDatabasePool(t.TempDir(), 2)
+	require.NoError(t, err)
+	defer dbPool.Close()
+
+	for _, epoch := range []uint16{42, 44} {
+		_, err = dbPool.GetOrCreateDbForEpoch(epoch)
+		require.NoError(t, err)
+	}
+	store, err := dbPool.GetOrCreateDbForEpoch(43)
+	require.NoError(t, err)
+	_, err = store.GetLastProcessedTick(t.Context())
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Equal(t, []uint16{43, 44}, dbPool.GetAvailableEpochsAscending())
+}

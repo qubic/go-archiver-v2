@@ -270,6 +270,8 @@ func TestProcessor_processOneByOne_staleNodeAfterEpochChange(t *testing.T) {
 	closedBefore := pool.closeCalled
 	require.ErrorIs(t, proc.processOneByOne(), db.ErrEpochTooOld)
 	require.Equal(t, closedBefore+1, pool.closeCalled, "connection to the stale node must be closed")
+	require.Equal(t, uint16(43), proc.GetTickStatus().LiveEpoch, "stale node must not change the live status")
+	require.Equal(t, uint32(1002), proc.GetTickStatus().LiveTick)
 
 	// processing continues with the next up to date node
 	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
