@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -277,6 +279,27 @@ func TestProcessor_processOneByOne_staleNodeAfterEpochChange(t *testing.T) {
 	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
 	require.NoError(t, proc.processOneByOne())
 	require.Equal(t, uint32(1001), lastProcessedTick(t, dataPool, 43))
+}
+
+// The live status must keep moving if a new database cannot be opened. Otherwise the health
+// endpoint would keep reporting up to date while processing is stuck.
+func TestProcessor_processOneByOne_liveStatusUpdatedWhenOpeningDatabaseFails(t *testing.T) {
+	client := &TestClient{epoch: 42, tick: 101, InitialTick: 100}
+	dir := t.TempDir()
+	dataPool, err := db.NewDatabasePool(dir, 1)
+	require.NoError(t, err)
+	defer dataPool.Close()
+	proc := NewProcessor(&TrackingPool{client: client}, dataPool, TestValidator{}, Config{ProcessTickTimeout: time.Second}, dummyMetrics)
+	require.NoError(t, proc.processOneByOne())
+
+	// a file in place of the database directory
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "43"), nil, 0600))
+	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
+	err = proc.processOneByOne()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, db.ErrEpochTooOld)
+	require.Equal(t, uint16(43), proc.GetTickStatus().LiveEpoch)
+	require.Equal(t, uint32(1002), proc.GetTickStatus().LiveTick)
 }
 
 func lastProcessedTick(t *testing.T, dataPool *db.DatabasePool, epoch uint16) uint32 {
