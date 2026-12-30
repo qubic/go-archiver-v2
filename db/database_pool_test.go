@@ -144,3 +144,68 @@ func TestDatabasePool_GivenPurgeEpoch_ThenRemoveKeyFromPool(t *testing.T) {
 	// key must not be returned here
 	require.NotContains(t, databases.GetAvailableEpochsAscending(), uint16(42))
 }
+
+// An epoch older than all open ones would be closed again immediately to keep the limit. The
+// pool must refuse it instead of returning a closed store (using one panics).
+func TestDatabasePool_GetOrCreateDbForEpoch_GivenPoolFullAndOlderEpoch_ThenError(t *testing.T) {
+	for _, maxEpochs := range []int{1, 2} {
+		t.Run(fmt.Sprintf("max %d", maxEpochs), func(t *testing.T) {
+			testDir := t.TempDir()
+			dbPool, err := NewDatabasePool(testDir, maxEpochs)
+			require.NoError(t, err)
+			defer dbPool.Close()
+
+			open := make([]uint16, 0, maxEpochs)
+			for i := range maxEpochs {
+				epoch := uint16(43 + i)
+				_, err = dbPool.GetOrCreateDbForEpoch(epoch)
+				require.NoError(t, err)
+				open = append(open, epoch)
+			}
+
+			store, err := dbPool.GetOrCreateDbForEpoch(42)
+			require.ErrorIs(t, err, ErrEpochTooOld)
+			require.Nil(t, store)
+			require.NoDirExists(t, fmt.Sprintf("%s/%s", testDir, "42"))
+
+			// the open databases are untouched and usable
+			require.Equal(t, open, dbPool.GetAvailableEpochsAscending())
+			for _, epoch := range open {
+				store, err = dbPool.GetOrCreateDbForEpoch(epoch)
+				require.NoError(t, err)
+				_, err = store.GetLastProcessedTick(t.Context())
+				require.ErrorIs(t, err, ErrNotFound)
+			}
+		})
+	}
+}
+
+func TestDatabasePool_GetOrCreateDbForEpoch_GivenFreeSlotAndOlderEpoch_ThenOpen(t *testing.T) {
+	dbPool, err := NewDatabasePool(t.TempDir(), 2)
+	require.NoError(t, err)
+	defer dbPool.Close()
+
+	_, err = dbPool.GetOrCreateDbForEpoch(43)
+	require.NoError(t, err)
+	store, err := dbPool.GetOrCreateDbForEpoch(42)
+	require.NoError(t, err)
+	_, err = store.GetLastProcessedTick(t.Context())
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Equal(t, []uint16{42, 43}, dbPool.GetAvailableEpochsAscending())
+}
+
+func TestDatabasePool_GetOrCreateDbForEpoch_GivenPoolFullAndEpochInBetween_ThenCloseOldest(t *testing.T) {
+	dbPool, err := NewDatabasePool(t.TempDir(), 2)
+	require.NoError(t, err)
+	defer dbPool.Close()
+
+	for _, epoch := range []uint16{42, 44} {
+		_, err = dbPool.GetOrCreateDbForEpoch(epoch)
+		require.NoError(t, err)
+	}
+	store, err := dbPool.GetOrCreateDbForEpoch(43)
+	require.NoError(t, err)
+	_, err = store.GetLastProcessedTick(t.Context())
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Equal(t, []uint16{43, 44}, dbPool.GetAvailableEpochsAscending())
+}

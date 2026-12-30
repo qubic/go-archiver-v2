@@ -15,6 +15,10 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 )
 
+// ErrEpochTooOld is returned for an epoch that is older than all open ones when the maximum
+// number of open databases is reached.
+var ErrEpochTooOld = errors.New("epoch is older than all open epochs")
+
 type DatabasePool struct {
 	storeDir  string
 	stores    map[uint16]*PebbleStore
@@ -98,10 +102,17 @@ func (dp *DatabasePool) removeDbForEpoch(epoch uint16) {
 
 // GetOrCreateDbForEpoch gets or creates the database for the specified epoch.
 // It creates a new database, if necessary and closes old databases, if the maximum number of open dbs is exceeded.
+// It returns ErrEpochTooOld, if the maximum is reached and the epoch is older than all open ones.
 func (dp *DatabasePool) GetOrCreateDbForEpoch(epoch uint16) (*PebbleStore, error) {
 	db, err := dp.GetDbForEpoch(epoch)
 	if err == nil {
 		return db, nil
+	}
+
+	// The oldest database gets closed below, so this one would be returned closed. Happens on
+	// epoch change, when some nodes still report the previous epoch.
+	if open := dp.GetAvailableEpochsAscending(); len(open) >= dp.maxEpochs && epoch < open[0] {
+		return nil, fmt.Errorf("opening data store for epoch [%d], open epochs %v: %w", epoch, open, ErrEpochTooOld)
 	}
 
 	log.Printf("Creating database for epoch [%d].", epoch)

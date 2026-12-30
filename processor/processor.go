@@ -168,10 +168,11 @@ func (p *Processor) processOneByOne() (err error) {
 	}
 	rootSpan.SetAttributes(attribute.Bool("tick_info.cached", tickInfoCached))
 
-	p.tickStatus.LiveTick = tickInfo.Tick
-	p.tickStatus.LiveEpoch = tickInfo.Epoch
-
 	dataStore, err := p.databasePool.GetOrCreateDbForEpoch(tickInfo.Epoch)
+	if !errors.Is(err, db.ErrEpochTooOld) { // an outdated node does not know the live tick
+		p.tickStatus.LiveTick = tickInfo.Tick
+		p.tickStatus.LiveEpoch = tickInfo.Epoch
+	}
 	if err != nil {
 		return fmt.Errorf("getting database: %w", err)
 	}

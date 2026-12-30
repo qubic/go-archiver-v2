@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -247,6 +249,66 @@ func TestProcessor_processOneByOne_epochChange(t *testing.T) {
 	require.NoError(t, err)
 	_, err = dataPool.GetDbForEpoch(43) // new epoch
 	require.NoError(t, err)
+}
+
+// During an epoch change some nodes still report the old epoch. With only one open epoch the
+// old database is already closed then. The answer must be skipped without a crash.
+func TestProcessor_processOneByOne_staleNodeAfterEpochChange(t *testing.T) {
+	client := &TestClient{epoch: 42, tick: 101, InitialTick: 100}
+	pool := &TrackingPool{client: client}
+	dataPool, err := db.NewDatabasePool(t.TempDir(), 1)
+	require.NoError(t, err)
+	defer dataPool.Close()
+	proc := NewProcessor(pool, dataPool, TestValidator{}, Config{ProcessTickTimeout: time.Second}, dummyMetrics)
+	require.NoError(t, proc.processOneByOne())
+
+	// epoch change
+	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
+	require.NoError(t, proc.processOneByOne())
+	require.Equal(t, uint32(1000), lastProcessedTick(t, dataPool, 43))
+
+	// a node that has not switched yet
+	client.epoch, client.tick, client.InitialTick = 42, 101, 100
+	closedBefore := pool.closeCalled
+	require.ErrorIs(t, proc.processOneByOne(), db.ErrEpochTooOld)
+	require.Equal(t, closedBefore+1, pool.closeCalled, "connection to the stale node must be closed")
+	require.Equal(t, uint16(43), proc.GetTickStatus().LiveEpoch, "stale node must not change the live status")
+	require.Equal(t, uint32(1002), proc.GetTickStatus().LiveTick)
+
+	// processing continues with the next up to date node
+	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
+	require.NoError(t, proc.processOneByOne())
+	require.Equal(t, uint32(1001), lastProcessedTick(t, dataPool, 43))
+}
+
+// The live status must keep moving if a new database cannot be opened. Otherwise the health
+// endpoint would keep reporting up to date while processing is stuck.
+func TestProcessor_processOneByOne_liveStatusUpdatedWhenOpeningDatabaseFails(t *testing.T) {
+	client := &TestClient{epoch: 42, tick: 101, InitialTick: 100}
+	dir := t.TempDir()
+	dataPool, err := db.NewDatabasePool(dir, 1)
+	require.NoError(t, err)
+	defer dataPool.Close()
+	proc := NewProcessor(&TrackingPool{client: client}, dataPool, TestValidator{}, Config{ProcessTickTimeout: time.Second}, dummyMetrics)
+	require.NoError(t, proc.processOneByOne())
+
+	// a file in place of the database directory
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "43"), nil, 0600))
+	client.epoch, client.tick, client.InitialTick = 43, 1002, 1000
+	err = proc.processOneByOne()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, db.ErrEpochTooOld)
+	require.Equal(t, uint16(43), proc.GetTickStatus().LiveEpoch)
+	require.Equal(t, uint32(1002), proc.GetTickStatus().LiveTick)
+}
+
+func lastProcessedTick(t *testing.T, dataPool *db.DatabasePool, epoch uint16) uint32 {
+	t.Helper()
+	store, err := dataPool.GetDbForEpoch(epoch)
+	require.NoError(t, err)
+	tick, err := store.GetLastProcessedTick(t.Context())
+	require.NoError(t, err)
+	return tick.TickNumber
 }
 
 func TestProcessor_processOneByOne_clientClosedWhenNextTickInFuture(t *testing.T) {
